@@ -698,7 +698,7 @@ AUTHOR = {
     "universitas": "Universitas Tarumanagara",
 }
 SUPERVISORS = [
-    "Tony, S.Kom., M.Kom., Ph. D. (1080005)",
+    "Tony, S.Kom., M.Kom., Ph. D. (10805005)",
     "Irvan Lewenusa, S.Kom., M.Kom. (10823004)",
 ]
 # kode di URL (?view=...) dan judul halaman
@@ -1805,39 +1805,69 @@ def research_file(filename):
     return read_research_file(filename, research_path(filename).stat().st_mtime_ns)
 
 
-def render_metric_cards(cards):
-    """Kartu metrik dengan tinggi sama: nama metrik, angka besar, dan penjelasan singkat."""
-    html = "".join(f'<div class="solyn-metric-card"><b>{escape(name)}</b><div class="solyn-metric-value">{escape(value)}</div>'
-                   f'<span>{escape(note)}</span></div>' for name, value, note in cards)
-    st.markdown(f'<div class="solyn-metric-cards">{html}</div>', unsafe_allow_html=True)
-
-
 def comparison_verdicts(rows):
-    """Menentukan siapa yang lebih baik untuk tiap ukuran. Hasilnya daftar True, False, atau None kalau sama."""
+    """Menentukan siapa yang lebih baik untuk tiap ukuran.
+
+    Hasilnya daftar True, False, atau None kalau sama atau kalau ukuran itu tidak punya pembanding.
+    """
     verdicts = []
-    for _, _, model_value, benchmark_value, _, higher_is_better in rows:
-        if model_value == benchmark_value:
+    for row in rows:
+        model_value, benchmark_value, higher_is_better = row[2], row[3], row[5]
+        if benchmark_value is None or model_value == benchmark_value:
             verdicts.append(None)
         else:
             verdicts.append(model_value > benchmark_value if higher_is_better else model_value < benchmark_value)
     return verdicts
 
 
+def distinct_number_formats(model_value, benchmark_value, number_format, max_extra=4):
+    """Format angka model dan pembanding supaya tidak tampil sama padahal nilainya berbeda.
+
+    Kalau dengan jumlah desimal awal kedua angka tampil sama, desimal ditambah satu per satu
+    (paling banyak max_extra) sampai keduanya terlihat berbeda. Format harus berbentuk "{:.Nf}".
+    """
+    shown_model, shown_benchmark = number_format.format(model_value), number_format.format(benchmark_value)
+    decimals = re.search(r"\{:[+]?\.(\d+)f\}", number_format)
+    if model_value == benchmark_value or shown_model != shown_benchmark or decimals is None:
+        return shown_model, shown_benchmark
+    base = int(decimals.group(1))
+    for extra in range(1, max_extra + 1):
+        wider = number_format.replace(decimals.group(0), decimals.group(0).replace(f".{base}f", f".{base + extra}f"))
+        shown_model, shown_benchmark = wider.format(model_value), wider.format(benchmark_value)
+        if shown_model != shown_benchmark:
+            break
+    return shown_model, shown_benchmark
+
+
 def render_comparison_cards(rows):
-    """Perbandingan model dan pembanding dalam kartu, satu kartu per ukuran."""
+    """Perbandingan model dan pembanding dalam kartu, satu kartu per ukuran.
+
+    Tiap baris berisi nama, penjelasan, nilai model, nilai pembanding, format angka, makin tinggi makin baik,
+    dan label pembanding (opsional, default "Pembanding"). Nilai pembanding None berarti ukuran itu tidak punya
+    pembanding, jadi kartu hanya menampilkan nilai model.
+    """
     cards = ""
-    for index, ((name, note, model_value, benchmark_value, number_format, _), model_better) in enumerate(zip(rows, comparison_verdicts(rows))):
+    for index, (row, model_better) in enumerate(zip(rows, comparison_verdicts(rows))):
+        name, note, model_value, benchmark_value, number_format = row[:5]
+        benchmark_label = row[6] if len(row) > 6 else "Pembanding"
+        side = " solyn-hint-right" if index >= len(rows) / 2 else ""
+        if benchmark_value is None:
+            shown_model, shown_benchmark = number_format.format(model_value), None
+        else:
+            shown_model, shown_benchmark = distinct_number_formats(model_value, benchmark_value, number_format)
+        cards += (f'<div class="solyn-compare-card"><p class="solyn-field-label">{escape(name)}'
+                  f'<i class="solyn-hint{side}" data-tip="{escape(note)}">?</i></p>'
+                  f'<div class="solyn-compare-value">{escape(shown_model)}</div>')
+        if benchmark_value is None:
+            cards += '</div>'
+            continue
         if model_better is None:
             verdict, tone = "Hasilnya sama", "solyn-verdict-flat"
         elif model_better:
             verdict, tone = "Model lebih baik", "solyn-verdict-up"
         else:
             verdict, tone = "Pembanding lebih baik", "solyn-verdict-down"
-        side = " solyn-hint-right" if index >= len(rows) / 2 else ""
-        cards += (f'<div class="solyn-compare-card"><p class="solyn-field-label">{escape(name)}'
-                  f'<i class="solyn-hint{side}" data-tip="{escape(note)}">?</i></p>'
-                  f'<div class="solyn-compare-value">{escape(number_format.format(model_value))}</div>'
-                  f'<div class="solyn-compare-side">Pembanding {escape(number_format.format(benchmark_value))}</div>'
+        cards += (f'<div class="solyn-compare-side">{escape(benchmark_label)} {escape(shown_benchmark)}</div>'
                   f'<div class="{tone}">{escape(verdict)}</div></div>')
     st.markdown(f'<div class="solyn-compare-cards">{cards}</div>', unsafe_allow_html=True)
 
@@ -1860,22 +1890,34 @@ def render_performance():
             # Menampilkan dropdown pilih saham untuk evaluasi model
             ticker = ticker_choice(frame["Ticker"].tolist(), "v3_evaluation_ticker")
             row = frame.set_index("Ticker").loc[ticker]
-            # RMSE kalau prediksi selalu 0%
-            context = research_file("evaluation_rmse_context_2025.csv")
-            zero_rmse = float(context.loc[context["Ticker"] == ticker, "RMSE Prediksi Nol"].iloc[0]) * 100
-            rmse_note = ("Rata-rata selisih prediksi dan hasil aktual dalam poin persen, selisih besar dihitung lebih berat."
-                         f" Kalau prediksinya selalu ditulis 0%, angkanya {zero_rmse:.3f}.")
-            # Menampilkan empat kartu metrik evaluasi model (RMSE, MAE, R2 Score, Directional Accuracy)
-            render_metric_cards([
-                ("RMSE", f"{row['RMSE']*100:.3f}", rmse_note),
-                ("MAE", f"{row['MAE']*100:.3f}", "Rata-rata besar meleset prediksi setiap hari dari hasil aktual, dalam poin persen."),
-                ("R²", f"{row['R2 Score']:.3f}", "Nilai 0 setara dengan selalu menebak angka rata-rata. Di atas 0 lebih baik daripada tebakan itu, di bawah 0 lebih buruk."),
-                ("Directional accuracy", f"{row['Directional Accuracy (%)']:.1f}%", "Persentase hari ketika arah naik atau turun ditebak dengan benar. Menebak arah secara acak menghasilkan sekitar 50%."),
-            ])
-            if float(row["R2 Score"]) < 0:
+            # Pembanding: RMSE dan MAE prediksi selalu 0%, DA tebakan arah terbanyak data latih (hasil notebook 03)
+            context = research_file("evaluation_rmse_context_2025.csv").set_index("Ticker").loc[ticker]
+            baselines = research_file("evaluation_baselines_2025.csv").set_index("Ticker").loc[ticker]
+            model_rows = [
+                ("RMSE", "Besar meleset prediksi dari hasil aktual, dalam poin persen. Meleset yang besar diberi bobot lebih "
+                 "berat, jadi satu hari yang meleset jauh sangat menaikkan angka ini. Contoh: meleset 1 dan 3 poin persen "
+                 "menghasilkan RMSE 2.24. Pembandingnya prediksi yang selalu 0%. Makin kecil makin baik.",
+                 float(row["RMSE"]) * 100, float(context["RMSE Prediksi Nol"]) * 100, "{:.4f}", False, "Prediksi 0%:"),
+                ("MAE", "Rata-rata besar meleset prediksi dari hasil aktual setiap hari, dalam poin persen. Semua hari "
+                 "dihitung sama berat, jadi angka ini menggambarkan meleset pada hari biasa. Contoh: meleset 1 dan 3 poin "
+                 "persen menghasilkan MAE 2. Pembandingnya prediksi yang selalu 0%. Makin kecil makin baik.",
+                 float(row["MAE"]) * 100, float(baselines["MAE Prediksi Nol"]) * 100, "{:.4f}", False, "Prediksi 0%:"),
+                ("R²", "Nilai 0 setara dengan selalu menebak rata-rata return aktual. Di atas 0 lebih baik daripada tebakan itu, "
+                 "di bawah 0 lebih buruk.",
+                 float(row["R2 Score"]), None, "{:.4f}", True),
+                ("Directional accuracy", "Persentase hari ketika arah return (naik, turun, atau tetap) ditebak dengan benar. "
+                 "Hari dengan return 0% selalu dihitung salah. Pembandingnya tebakan yang selalu memilih arah terbanyak "
+                 "pada data latih model. Makin tinggi makin baik.",
+                 float(row["Directional Accuracy (%)"]), float(baselines["DA Pembanding (%)"]), "{:.2f}%", True,
+                 "Arah terbanyak data latih:"),
+            ]
+            # Menampilkan empat kartu metrik evaluasi model, tiga di antaranya dengan pembanding
+            render_comparison_cards(model_rows)
+            model_wins = sum(verdict is True for verdict in comparison_verdicts(model_rows))
+            if model_wins < 3:
                 st.markdown('<p class="solyn-section-note">Pada data 2025, model belum memprediksi return harian '
-                            f'{escape(ticker)} lebih baik daripada tebakan sederhana. Hasil model lebih terlihat pada '
-                            'penyusunan portofolio di bagian Evaluasi Portofolio.</p>', unsafe_allow_html=True)
+                            f'{escape(ticker)} lebih baik daripada pembanding sederhana pada semua ukuran. Hasil model '
+                            'lebih terlihat pada penyusunan portofolio di bagian Evaluasi Portofolio.</p>', unsafe_allow_html=True)
             predictions = research_file("predictions_2025.parquet")
             selected = predictions[predictions["Kode Saham"] == ticker].sort_values("target_date")
             st.caption(f"Periode realisasi: {date_label(selected['target_date'].min())} sampai {date_label(selected['target_date'].max())} · {len(selected)} observasi.")
