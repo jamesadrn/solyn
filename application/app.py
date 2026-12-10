@@ -698,7 +698,7 @@ AUTHOR = {
     "universitas": "Universitas Tarumanagara",
 }
 SUPERVISORS = [
-    "Tony, S.Kom., M.Kom., Ph. D. (1080005)",
+    "Tony, S.Kom., M.Kom., Ph. D. (10805005)",
     "Irvan Lewenusa, S.Kom., M.Kom. (10823004)",
 ]
 # kode di URL (?view=...) dan judul halaman
